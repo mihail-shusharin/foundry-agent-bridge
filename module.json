@@ -2,7 +2,7 @@
   "id": "foundry-agent-bridge",
   "title": "Foundry Agent Bridge",
   "description": "Lets a local AI agent such as ZCode read and change the live world in real time through the Gamemaster's client, over a loopback-only channel. GM only. Needs no server, account or cloud service: the agent runs tools/fvtt.py on this machine.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "authors": [
     {
       "name": "mihail-shusharin",
@@ -13,8 +13,8 @@
   "readme": "https://github.com/mihail-shusharin/foundry-agent-bridge#readme",
   "bugs": "https://github.com/mihail-shusharin/foundry-agent-bridge/issues",
   "license": "https://github.com/mihail-shusharin/foundry-agent-bridge/blob/main/LICENSE",
-  "manifest": "https://github.com/mihail-shusharin/foundry-agent-bridge/releases/download/v1.0.0/module.json",
-  "download": "https://github.com/mihail-shusharin/foundry-agent-bridge/releases/download/v1.0.0/foundry-agent-bridge-1.0.0.zip",
+  "manifest": "https://github.com/mihail-shusharin/foundry-agent-bridge/releases/download/v1.0.1/module.json",
+  "download": "https://github.com/mihail-shusharin/foundry-agent-bridge/releases/download/v1.0.1/foundry-agent-bridge-1.0.1.zip",
   "compatibility": {
     "minimum": "11",
     "verified": "11"
