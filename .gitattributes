@@ -1,0 +1,2 @@
+# Keep every text file in LF: the scripts are meant to run on any system.
+* text=auto eol=lf

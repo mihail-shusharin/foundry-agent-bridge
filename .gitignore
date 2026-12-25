@@ -1,0 +1,11 @@
+# Runtime state. tools/fvtt.py writes the beacon before every command and resets it afterwards,
+# so a fresh clone does not need the file and a used clone never shows it as changed.
+bridge/beacon.json
+bridge/*.tmp
+bridge/.write-test
+
+# Build output of tools/package.py
+dist/
+
+__pycache__/
+*.pyc
