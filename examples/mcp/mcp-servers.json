@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "foundry-bridge": {
+      "command": "<python>",
+      "args": ["<module folder>/tools/fvtt.py", "mcp"]
+    }
+  }
+}

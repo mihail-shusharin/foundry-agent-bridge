@@ -23,6 +23,16 @@ RUNTIME_FILES = (
     "LICENSE",
     os.path.join("tools", "fvtt.py"),
 )
+RUNTIME_FOLDERS = ("docs", "examples", "skills")
+
+
+def release_files():
+    """Every file that goes into the zip, as paths relative to the module folder."""
+    files = list(RUNTIME_FILES)
+    for folder in RUNTIME_FOLDERS:
+        for root, _, names in os.walk(os.path.join(ROOT, folder)):
+            files.extend(os.path.relpath(os.path.join(root, name), ROOT) for name in sorted(names))
+    return files
 
 
 def main(argv):
@@ -30,20 +40,22 @@ def main(argv):
     with open(os.path.join(ROOT, "module.json"), encoding="utf-8") as handle:
         manifest = json.load(handle)
     missing = [name for name in RUNTIME_FILES if not os.path.isfile(os.path.join(ROOT, name))]
+    missing += [name for name in RUNTIME_FOLDERS if not os.path.isdir(os.path.join(ROOT, name))]
     if missing:
         sys.exit(f"cannot package, missing: {', '.join(missing)}")
+    files = release_files()
 
     os.makedirs(output, exist_ok=True)
     target = os.path.join(output, f"{manifest['id']}-{manifest['version']}.zip")
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name in RUNTIME_FILES:
+        for name in files:
             archive.write(os.path.join(ROOT, name), name.replace(os.sep, "/"))
     with open(os.path.join(output, "module.json"), "w", encoding="utf-8", newline="\n") as handle:
         json.dump(manifest, handle, indent=2, ensure_ascii=False)
         handle.write("\n")
 
     print(f"{target} ({os.path.getsize(target):,} bytes)")
-    for name in RUNTIME_FILES:
+    for name in files:
         print(f"  {name.replace(os.sep, '/')}")
     return 0
 

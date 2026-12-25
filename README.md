@@ -76,6 +76,7 @@ Run from the Foundry user data folder, or pass `--dir <path to this module folde
 | `screenshot [FILE] [--width 1280]` | Save what the GM sees as an image |
 | `doctor` | Explain why it is not connecting |
 | `mcp` | Run as an MCP server (stdio) for ZCode, Claude, Cursor or any other MCP client |
+| `tools` | List the tools the MCP server offers, without a game |
 
 `combat --op`: `create` · `add` · `initiative` (roll; with `--initiative N` and a `--token`: set it) ·
 `set` (`--initiative`, `--hidden`, `--defeated`/`--no-defeated`) · `start` · `end` · `next` · `prev` ·
@@ -107,27 +108,32 @@ python $F eval 'return game.actors.map(a => a.name);'
 
 Exit codes: `0` ok · `1` the operation failed · `2` no GM client connected · `3` timeout · `4` `wait` saw nothing.
 
-### As MCP tools
+### As an MCP server
 
-An MCP client can start the tool as a server and get 27 tools (`foundry_status`, `foundry_get_scene`,
-`foundry_move_token`, `foundry_send_chat`, `foundry_roll`, `foundry_wait_event`, …):
+The same tool is an MCP server: `fvtt.py mcp`. An MCP client (ZCode, Claude Code, Claude Desktop,
+Cursor, …) starts it once and gets 27 tools — `foundry_status`, `foundry_get_scene`,
+`foundry_move_token`, `foundry_send_chat`, `foundry_roll`, `foundry_wait_event` and so on — and
+because the connection stays open, calls answer in milliseconds.
+
+All it takes is one entry in the client's configuration. This is the common `mcpServers` shape:
 
 ```json
 {
-  "mcp": {
-    "servers": {
-      "foundry-bridge": {
-        "type": "stdio",
-        "command": "python",
-        "args": ["<path to>/foundry-agent-bridge/tools/fvtt.py", "mcp"]
-      }
+  "mcpServers": {
+    "foundry-bridge": {
+      "command": "python",
+      "args": ["<module folder>/tools/fvtt.py", "mcp"]
     }
   }
 }
 ```
 
-Over MCP the connection stays open, so calls answer in milliseconds. `foundry_wait_event` returns
-`[]` when nothing happened within `timeout` seconds (default 25); call again to keep waiting.
+- The full guide — every tool, how calls behave, waiting for events:
+  [docs/MCP.md](docs/MCP.md)
+- Ready-made configuration files, for ZCode and for clients that use the `mcpServers` shape:
+  [examples/mcp/](examples/mcp/README.md)
+- The instructions an AI agent needs to use the tools well, as a skill:
+  [skills/foundry-bridge/SKILL.md](skills/foundry-bridge/SKILL.md)
 
 ## How it works
 
@@ -250,6 +256,8 @@ time for the module; the page itself waits on events instead of timers.
 - A release: raise `version` and the two `releases/download/v…` URLs in `module.json`, run
   `python tools/package.py`, tag the commit `v<version>` and attach both files from `dist/` to the
   GitHub release. `releases/latest/download/module.json` then always points at the newest one.
+- When an MCP tool changes, refresh the table in `docs/MCP.md` with
+  `python tools/fvtt.py tools --markdown`.
 
 ## Files
 
@@ -259,6 +267,9 @@ module.js            the module (runs in the GM's browser)
 watcher.js           the worker that watches the beacon and keeps time for module.js
 tools/fvtt.py        the agent-side command-line tool and MCP server
 tools/package.py     builds the release zip
+docs/MCP.md          the MCP guide: setup, every tool, how calls behave
+examples/mcp/        ready-made client configurations
+skills/foundry-bridge/  instructions for an AI agent that uses the tools
 bridge/              the beacon is written here on first use and rewritten while a command runs
 tests/               regression tests and a harness for a throw-away sandbox
 LICENSE              MIT

@@ -26,6 +26,7 @@ Grid positions are x = column, y = row, both 0-based.
   fvtt.py call <operation> '{json}'       any operation (fvtt.py call help)
   fvtt.py doctor                          why is it not connecting?
   fvtt.py mcp                             stdio MCP server
+  fvtt.py tools                           the tools that MCP server offers
 
 Exit codes: 0 ok, 1 operation failed, 2 no GM client connected,
             3 timed out, 4 no matching event.
@@ -100,6 +101,15 @@ class OperationFailed(BridgeError):
 # --------------------------------------------------------------------------- #
 # Paths and small helpers
 # --------------------------------------------------------------------------- #
+
+def module_version() -> str:
+    """The version from module.json, so the MCP server reports the module's real version."""
+    try:
+        with open(os.path.join(module_directory(), "module.json"), encoding="utf-8") as handle:
+            return str(json.load(handle).get("version") or "0")
+    except (OSError, ValueError):
+        return "0"
+
 
 def module_directory() -> str:
     env = os.environ.get("FVTT_BRIDGE_DIR")
@@ -945,6 +955,20 @@ def tool_specs():
 TOOLS = {spec[0]: spec for spec in tool_specs()}
 
 
+def cmd_tools(args) -> int:
+    """The MCP server's tools, listed without starting it and without a game."""
+    if args.markdown:
+        rows = ["| Tool | What it does | Parameters |", "| --- | --- | --- |"]
+        for name, _, description, schema in TOOLS.values():
+            parameters = ", ".join(f"`{key}`" for key in (schema or {}))
+            rows.append(f"| `{name}` | {description} | {parameters or '—'} |")
+        sys.stdout.write("\n".join(rows) + "\n")
+        return 0
+    emit([{"name": name, "description": description, "parameters": schema}
+          for name, _, description, schema in TOOLS.values()], compact=args.compact)
+    return 0
+
+
 def serve_mcp() -> int:
     keep = None
 
@@ -1015,7 +1039,7 @@ def serve_mcp() -> int:
             reply(message_id, {
                 "protocolVersion": requested if requested in MCP_PROTOCOLS else MCP_PROTOCOLS[0],
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "foundry-bridge", "version": "1.0.0"},
+                "serverInfo": {"name": "foundry-bridge", "version": module_version()},
                 "instructions": "These tools drive a live Foundry VTT world through the Gamemaster's client. "
                                 "Start with foundry_status." + GRID_NOTE,
             })
@@ -1182,7 +1206,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     add("help", cmd_help, "List every operation the module offers")
 
-    serve = sub.add_parser("mcp", help="Run as a stdio MCP server (used by ZCode)")
+    listing = add("tools", cmd_tools, "List the tools the MCP server offers (no game needed)", uses_bridge=False)
+    listing.add_argument("--compact", action="store_true")
+    listing.add_argument("--markdown", action="store_true", help="print a Markdown table for the documentation")
+
+    serve = sub.add_parser("mcp", help="Run as a stdio MCP server (for ZCode, Claude, Cursor and other MCP clients)")
     serve.set_defaults(func=lambda args: serve_mcp(), uses_bridge=False)
     return parser
 
