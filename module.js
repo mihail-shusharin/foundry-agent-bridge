@@ -43,6 +43,42 @@ const state = {
 const CODE_OPS = new Set(["eval", "call", "runMacro"]);
 
 /* ------------------------------------------------------------------------- *
+ * Core compatibility — one module for Foundry 11 and for 12 and later.
+ * Each difference is a feature check: the newer call when the running core
+ * has it, otherwise the call v11 uses. Nothing compares version numbers.
+ * ------------------------------------------------------------------------- */
+
+/**
+ * v13 replaced the numeric chat message "type" with a "style" plus a whisper list.
+ * The same release retired the roll and pause signatures v11 uses, so this one
+ * check stands for "the newer core" wherever only the signature changed.
+ */
+const MODERN = !!CONST.CHAT_MESSAGE_STYLES;
+
+/** Message kinds as the running core stores them: v11's type numbers, later styles. */
+const CHAT_KINDS = MODERN ? constNames(CONST.CHAT_MESSAGE_STYLES) : constNames(CONST.CHAT_MESSAGE_TYPES);
+
+function constNames(table) {
+  return Object.fromEntries(Object.entries(table).map(([key, value]) => [value, key.toLowerCase()]));
+}
+
+/** The message modes of later cores, by the names v11 (and this module's callers) use. */
+const MESSAGE_MODES = {publicroll: "public", gmroll: "gm", blindroll: "blind", selfroll: "self"};
+
+/** The letters v11 publishes as CONST.DRAWING_TYPES; later cores kept the letters but not the table. */
+const SHAPES = {
+  RECTANGLE: CONST.DRAWING_TYPES?.RECTANGLE ?? "r",
+  ELLIPSE: CONST.DRAWING_TYPES?.ELLIPSE ?? "e",
+  POLYGON: CONST.DRAWING_TYPES?.POLYGON ?? "p"
+};
+
+/** v12+ loads a compendium's index on request; v11 has every index ready at start. */
+async function packIndex(pack) {
+  if ( typeof pack.getIndex === "function" && !pack.index.size ) await pack.getIndex();
+  return pack.index;
+}
+
+/* ------------------------------------------------------------------------- *
  * Settings
  * ------------------------------------------------------------------------- */
 
@@ -191,7 +227,7 @@ async function checkBeacon() {
   try {
     let beacon;
     try {
-      const route = typeof getRoute === "function" ? getRoute(BEACON_PATH) : `/${BEACON_PATH}`;
+      const route = foundry.utils.getRoute(BEACON_PATH);
       const res = await fetch(`${route}?t=${Date.now()}`, {cache: "no-store"});
       if ( !res.ok ) {
         state.missing++;                                  // no beacon file: poll gently
@@ -459,6 +495,7 @@ const ALIASES = {
   ambientlight: "ambientlight", light: "ambientlight", lights: "ambientlight",
   ambientsound: "ambientsound", sound: "ambientsound", sounds: "ambientsound",
   note: "note", notes: "note",
+  region: "region", regions: "region",              // Foundry 12 and later
   drawing: "drawing", drawings: "drawing",
   tile: "tile", tiles: "tile",
   measuredtemplate: "measuredtemplate", template: "measuredtemplate", templates: "measuredtemplate",
@@ -484,6 +521,7 @@ const DOCUMENT_CLASSES = {
   cards: "Cards", card: "Card", combat: "Combat", combatant: "Combatant", user: "User", folder: "Folder",
   chatmessage: "ChatMessage", token: "Token", wall: "Wall", ambientlight: "AmbientLight", ambientsound: "AmbientSound",
   note: "Note", drawing: "Drawing", tile: "Tile", measuredtemplate: "MeasuredTemplate", activeeffect: "ActiveEffect",
+  region: "Region",
   setting: "Setting"
 };
 
@@ -552,7 +590,7 @@ function findByIdOrName(collection, args) {
  */
 async function resolveDocument(args = {}) {
   if ( args.uuid ) {
-    const doc = await fromUuid(String(args.uuid));
+    const doc = await fromUuid(String(args.uuid));            // a global on every core (foundry.utils has it only since v12)
     if ( !doc ) throw new Error(`No document with uuid ${args.uuid}`);
     return doc;
   }
@@ -560,7 +598,7 @@ async function resolveDocument(args = {}) {
   // Inside a compendium pack the pack itself says what kind of document it holds
   if ( args.compendium ) {
     const pack = findPack(args.compendium);
-    const entry = findByIdOrName(pack.index, args);
+    const entry = findByIdOrName(await packIndex(pack), args);
     if ( !entry ) throw new Error(`Not found in ${pack.collection}: ${args.id ?? args.name}`);
     return pack.getDocument(entry._id ?? entry.id);
   }
@@ -603,9 +641,9 @@ function resolveSync(collection, ref) {
 async function settledUpdate(doc, changes, options) {
   const simple = Object.entries(changes ?? {}).filter(([key, value]) => !key.includes("-=") && (value === null || typeof value !== "object"));
   const applied = () => simple.every(([key, value]) => {
-    const current = doc.documentName === "Token" && (key === "x" || key === "y")
+    const current = doc.documentName === "Token" && ["x", "y", "elevation"].includes(key)
       ? tokenPosition(doc)[key]
-      : getProperty(doc, key);
+      : foundry.utils.getProperty(doc, key);
     if ( typeof value === "number" ) return Number(current) === value;
     return current === value || (typeof current === "string" && current.toLowerCase() === String(value).toLowerCase());
   });
@@ -712,7 +750,24 @@ function defaultUnits(scene) {
   return scene.grid.type === CONST.GRID_TYPES.GRIDLESS ? "pixels" : "grid";
 }
 
-function toGrid(px, py, scene) {
+/** Hexagonal grids: their cells do not tile a rectangle, which is what keeps them apart below. */
+function isHex(scene) {
+  return !!scene && !SQUARE_LIKE.includes(scene.grid.type);
+}
+
+/**
+ * The cell of a pixel point. A thing covering w × h cells (a token) is given by its top-left corner;
+ * its cell is then read from its centre, because the corner of a hex cell lies in a neighbouring cell.
+ */
+function toGrid(px, py, scene, span = {w: 0, h: 0}) {
+  const half = isHex(scene) ? (scene.grid.size || 100) / 2 : 0;
+  px += (span.w ?? 0) * half;
+  py += (span.h ?? 0) * half;
+  // v12+: every scene carries its own grid, open on the canvas or not. Its offsets are {i: row, j: column}.
+  if ( typeof scene?.grid?.getOffset === "function" ) {
+    const {i, j} = scene.grid.getOffset({x: px, y: py});
+    return {x: j, y: i};
+  }
   if ( isViewed(scene) ) {
     const [row, col] = canvas.grid.grid.getGridPositionFromPixels(px, py);
     return {x: col, y: row};
@@ -721,23 +776,45 @@ function toGrid(px, py, scene) {
   return {x: Math.floor(px / size), y: Math.floor(py / size)};
 }
 
+/** The top-left pixel corner of a grid cell. */
 function toPixels(x, y, scene) {
+  if ( typeof scene?.grid?.getTopLeftPoint === "function" ) {
+    const {x: px, y: py} = scene.grid.getTopLeftPoint({i: y, j: x});
+    return {x: px, y: py};
+  }
   if ( isViewed(scene) ) {
     const [px, py] = canvas.grid.grid.getPixelsFromGridPosition(y, x);
     return {x: px, y: py};
   }
-  if ( !SQUARE_LIKE.includes(scene.grid.type) ) {
+  if ( isHex(scene) ) {
     throw new Error("Grid positions on hex scenes need the scene to be open on the GM's canvas. Pass units: 'pixels' instead.");
   }
   const size = scene.grid.size || 100;
   return {x: x * size, y: y * size};
 }
 
-/** Convert {x, y, dx, dy, units} to pixel coordinates, optionally relative to a current token position. */
-function positionOf(args, scene, current) {
+/**
+ * Where something w × h cells in size has to sit for its centre to be the centre of cell {x, y}:
+ * the cell's own corner on square and gridless scenes, the exact centre on hex scenes (v12+, which
+ * can find it without the canvas; v11 places hex tokens by their cell's corner as before).
+ */
+function cellAnchor(x, y, scene, w = 1, h = 1) {
+  if ( isHex(scene) && typeof scene.grid?.getCenterPoint === "function" ) {
+    const size = scene.grid.size || 100;
+    const {x: cx, y: cy} = scene.grid.getCenterPoint({i: y, j: x});
+    return {x: cx - size * w / 2, y: cy - size * h / 2};
+  }
+  return toPixels(x, y, scene);
+}
+
+/**
+ * Convert {x, y, dx, dy, units} to pixel coordinates, optionally relative to a current position.
+ * With `span` ({w, h} in cells) the result places a thing of that size centred on the target cell.
+ */
+function positionOf(args, scene, current, span = null) {
   const units = args.units ?? defaultUnits(scene);
   if ( units === "grid" || units === "cells" || units === "squares" ) {
-    const cur = current ? toGrid(current.x, current.y, scene) : {x: 0, y: 0};
+    const cur = current ? toGrid(current.x, current.y, scene, {w: current.width ?? 0, h: current.height ?? 0}) : {x: 0, y: 0};
     let x = args.dx != null ? cur.x + Number(args.dx) : (args.x != null ? Number(args.x) : cur.x);
     let y = args.dy != null ? cur.y + Number(args.dy) : (args.y != null ? Number(args.y) : cur.y);
     if ( SQUARE_LIKE.includes(scene.grid.type) ) {
@@ -746,7 +823,7 @@ function positionOf(args, scene, current) {
       x = clamp(x, grid.cols - (current?.width ?? 1));
       y = clamp(y, grid.rows - (current?.height ?? 1));
     }
-    return toPixels(x, y, scene);
+    return span ? cellAnchor(x, y, scene, span.w ?? 1, span.h ?? 1) : toPixels(x, y, scene);
   }
   const base = current ?? {x: 0, y: 0};
   return {
@@ -761,7 +838,6 @@ function positionOf(args, scene, current) {
 
 const DISPOSITIONS = {[-2]: "secret", [-1]: "hostile", 0: "neutral", 1: "friendly"};
 const DISPOSITION_NAMES = {secret: -2, hostile: -1, enemy: -1, neutral: 0, friendly: 1, ally: 1};
-const CHAT_TYPES = {0: "other", 1: "ooc", 2: "ic", 3: "emote", 4: "whisper", 5: "roll"};
 const ROLL_MODES = {
   public: "publicroll", publicroll: "publicroll", roll: "publicroll",
   gm: "gmroll", gmroll: "gmroll", private: "gmroll",
@@ -788,19 +864,22 @@ function vitals(actor) {
 
 /**
  * Where a token is, or is moving to, in pixels.
- * While Foundry animates a move it tweens the token document's own x and y through
- * intermediate values, so those are only trustworthy once the animation has ended.
+ * While Foundry animates a move it tweens the token document's own x and y (and, since v12, its
+ * elevation) through intermediate values, so those are only trustworthy once the animation has ended.
  */
 function tokenPosition(token) {
-  return state.targets.get(token.id) ?? {x: token.x, y: token.y};
+  return state.targets.get(token.id) ?? {x: token.x, y: token.y, elevation: token.elevation};
 }
 
 function rememberTokenTarget(token, change) {
   const known = state.targets.get(token.id);
-  const x = change && "x" in change ? Number(change.x) : known?.x;
-  const y = change && "y" in change ? Number(change.y) : known?.y;
+  const pick = key => change && key in change ? Number(change[key]) : known?.[key];
+  const x = pick("x");
+  const y = pick("y");
   if ( x === undefined || y === undefined ) return;
-  state.targets.set(token.id, {x, y});
+  const target = {x, y};
+  if ( pick("elevation") !== undefined ) target.elevation = pick("elevation");
+  state.targets.set(token.id, target);
   if ( state.targets.size > 5000 ) state.targets.delete(state.targets.keys().next().value);
 }
 
@@ -833,7 +912,8 @@ function sceneSummary(scene) {
 }
 
 function tokenSummary(token, scene = token.parent) {
-  const pos = toGrid(tokenPosition(token).x, tokenPosition(token).y, scene);
+  const target = tokenPosition(token);
+  const pos = toGrid(target.x, target.y, scene, {w: token.width ?? 0, h: token.height ?? 0});
   const actor = token.actor;
   const effects = actor?.effects?.filter(e => !e.disabled).map(e => e.label).slice(0, 15);
   const out = {
@@ -843,7 +923,7 @@ function tokenSummary(token, scene = token.parent) {
     actorId: token.actorId || null,
     x: pos.x,
     y: pos.y,
-    elevation: token.elevation,
+    elevation: target.elevation,
     w: token.width,
     h: token.height,
     disposition: DISPOSITIONS[token.disposition] ?? token.disposition,
@@ -862,6 +942,13 @@ function textContent(html, max = 2000) {
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
+/** other, ooc, ic, emote, whisper or roll — the kind of message a player sees. */
+function chatKind(message) {
+  if ( message.whisper?.length ) return "whisper";
+  if ( MODERN && message.rolls?.length && message.style === CONST.CHAT_MESSAGE_STYLES.OTHER ) return "roll";
+  return CHAT_KINDS[MODERN ? message.style : message.type] ?? String(MODERN ? message.style : message.type);
+}
+
 function chatSummary(message) {
   let rolls = message.rolls ?? [];
   if ( typeof rolls === "string" ) {
@@ -870,7 +957,7 @@ function chatSummary(message) {
   const out = {
     id: message.id,
     t: message.timestamp,
-    type: CHAT_TYPES[message.type] ?? message.type,
+    type: chatKind(message),
     alias: message.speaker?.alias ?? null,
     actor: message.speaker?.actor ?? null,
     token: message.speaker?.token ?? null,
@@ -971,20 +1058,25 @@ op("find", "Search a world collection or a compendium pack and return summaries.
 
     if ( compendium ) {                     // inside a pack any collection spelling is fine
       const pack = findPack(compendium);
-      const hits = [...pack.index.values()].filter(matches);
+      const index = await packIndex(pack);
+      const hits = [...index.values()].filter(matches);
       return {
-        pack: pack.collection, total: pack.index.size, matches: hits.length,
-        results: hits.slice(0, limit).map(d => ({id: d._id ?? d.id, name: d.name, type: d.type, uuid: `Compendium.${pack.collection}.${d._id ?? d.id}`}))
+        pack: pack.collection, total: index.size, matches: hits.length,
+        results: hits.slice(0, limit).map(d => ({id: d._id ?? d.id, name: d.name, type: d.type, uuid: d.uuid ?? `Compendium.${pack.collection}.${d._id ?? d.id}`}))
       };
     }
     const nameOf = docName(collection);
 
     if ( nameOf === "compendium" ) {
-      const packs = [...game.packs.values()].map(p => ({
-        id: p.collection, label: p.metadata?.label ?? p.collection, type: p.documentName,
-        count: p.index.size, locked: !!p.locked, package: p.metadata?.package ?? p.metadata?.packageName ?? null
-      })).filter(p => !test || test.test(p.label) || test.test(p.id));
-      return {total: packs.length, packs: packs.slice(0, limit)};
+      const packs = [];
+      for ( const p of game.packs.values() ) {
+        packs.push({
+          id: p.collection, label: p.metadata?.label ?? p.collection, type: p.documentName,
+          count: (await packIndex(p)).size, locked: !!p.locked, package: p.metadata?.package ?? p.metadata?.packageName ?? null
+        });
+      }
+      const shown = packs.filter(p => !test || test.test(p.label) || test.test(p.id));
+      return {total: shown.length, packs: shown.slice(0, limit)};
     }
     const col = game[TOP_LEVEL[nameOf]];
     if ( !col ) throw new Error(`"${collection}" only exists inside a parent document. Use getScene, getCombat or get with a parent.`);
@@ -1001,7 +1093,7 @@ function pickPaths(source, paths) {
     for ( const key of head === "*" ? Object.keys(node ?? {}) : [head] ) {
       const value = node?.[key];
       if ( value === undefined ) continue;
-      if ( !rest.length ) setProperty(out, [...trail, key].join("."), foundry.utils.duplicate(value));
+      if ( !rest.length ) foundry.utils.setProperty(out, [...trail, key].join("."), foundry.utils.duplicate(value));
       else walk(value, rest, [...trail, key]);
     }
   };
@@ -1014,7 +1106,7 @@ op("get", "Return the full data of one document.",
   async args => {
     const doc = await resolveDocument(args);
     if ( !doc.documentName ) {                          // a compendium pack rather than a document
-      return {id: doc.collection, label: doc.metadata?.label, type: doc.documentName, count: doc.index.size, locked: !!doc.locked};
+      return {id: doc.collection, label: doc.metadata?.label, type: doc.documentName, count: (await packIndex(doc)).size, locked: !!doc.locked};
     }
     let data = foundry.utils.duplicate(doc.toObject());
     if ( args.embeds === false ) for ( const embedded of Object.values(doc.collections ?? {}) ) delete data[embedded.property];
@@ -1023,7 +1115,7 @@ op("get", "Return the full data of one document.",
       for ( const path of args.omit ) {
         const parts = String(path).split(".");
         const leaf = parts.pop();
-        const holder = parts.length ? getProperty(data, parts.join(".")) : data;
+        const holder = parts.length ? foundry.utils.getProperty(data, parts.join(".")) : data;
         if ( holder && typeof holder === "object" ) delete holder[leaf];
       }
     }
@@ -1117,11 +1209,10 @@ op("sendChat", "Post a message to the chat log. Plain text unless html is true."
   {content: "the message", speaker: "{actor|token|alias}", type: "ic (default), ooc, emote or whisper", whisper: "array of user names or ids, or [\"gm\"]", flavor: "optional", rollMode: "publicroll, gmroll, blindroll or selfroll", html: "send content as HTML"},
   async ({content, speaker, type = "ic", whisper, flavor, rollMode, html} = {}) => {
     if ( content == null || content === "" ) throw new Error("content is required.");
-    const types = {other: 0, ooc: 1, ic: 2, emote: 3, whisper: 4};
+    const kind = String(type).toLowerCase();
     const data = {
       content: html ? String(content) : escapeHtml(content).replace(/\r?\n/g, "<br>"),
       flavor,
-      type: types[String(type).toLowerCase()] ?? CONST.CHAT_MESSAGE_TYPES.OTHER,
       speaker: await speakerFor(speaker)
     };
     const recipients = (whisper ?? []).flatMap(w => {
@@ -1129,10 +1220,18 @@ op("sendChat", "Post a message to the chat log. Plain text unless html is true."
       if ( text.toLowerCase() === "gm" || text.toLowerCase() === "gms" ) return game.users.filter(u => u.isGM).map(u => u.id);
       return [game.users.find(u => u.id === w || u.name.toLowerCase() === text.toLowerCase())?.id ?? w];
     });
+    // v11 numbers the kinds, a whisper being one of them; later cores keep a style and whisper through a user list
+    if ( MODERN ) {
+      if ( kind !== "whisper" ) data.style = CONST.CHAT_MESSAGE_STYLES[kind.toUpperCase()] ?? CONST.CHAT_MESSAGE_STYLES.IC;
+    }
+    else data.type = CONST.CHAT_MESSAGE_TYPES[kind.toUpperCase()] ?? CONST.CHAT_MESSAGE_TYPES.OTHER;
     const mode = rollModeOf(rollMode);
-    if ( mode ) ChatMessage.applyRollMode(data, mode);
+    if ( mode ) {
+      if ( MODERN ) ChatMessage.applyMode(data, MESSAGE_MODES[mode] ?? mode);
+      else ChatMessage.applyRollMode(data, mode);
+    }
     else if ( recipients.length ) data.whisper = recipients;
-    if ( data.type === CONST.CHAT_MESSAGE_TYPES.WHISPER && !data.whisper?.length ) data.whisper = game.users.filter(u => u.isGM).map(u => u.id);
+    if ( kind === "whisper" && !data.whisper?.length ) data.whisper = game.users.filter(u => u.isGM).map(u => u.id);
     const created = await ChatMessage.create(data, {});
     return chatSummary(Array.isArray(created) ? created[0] : created);
   });
@@ -1146,12 +1245,12 @@ op("roll", "Roll a dice formula and (by default) post it to the chat log.",
     if ( leading && (mode === "adv" || mode === "advantage") ) text = text.replace(leading[0], "2d20kh");
     if ( leading && (mode === "dis" || mode === "disadvantage") ) text = text.replace(leading[0], "2d20kl");
     const roll = Roll.create(text, data ?? {}, {});
-    await roll.evaluate({async: true});
+    await roll.evaluate(MODERN ? {} : {async: true});      // v11 only rolls off the main thread on request; the option is retired since
     const result = rollSummary(roll);
     if ( !sendToChat ) return result;
     const options = {};
     const modeOfRoll = rollModeOf(rollMode);
-    if ( modeOfRoll ) options.rollMode = modeOfRoll;
+    if ( modeOfRoll ) options[MODERN ? "messageMode" : "rollMode"] = MODERN ? (MESSAGE_MODES[modeOfRoll] ?? modeOfRoll) : modeOfRoll;
     const message = await roll.toMessage({flavor, speaker: await speakerFor(speaker)}, options);
     return {...result, messageId: message?.id ?? null};
   });
@@ -1164,7 +1263,9 @@ op("moveToken", "Move a token. x/y are grid cells (x = column, y = row, 0-based)
     const token = findToken(scene, args.token ?? args.id ?? args.name);
     const changes = {};
     if ( args.x != null || args.y != null || args.dx != null || args.dy != null ) {
-      Object.assign(changes, positionOf(args, scene, {...tokenPosition(token), width: token.width, height: token.height}));
+      const size = {w: token.width ?? 1, h: token.height ?? 1};
+      const current = {...tokenPosition(token), width: size.w, height: size.h};
+      Object.assign(changes, positionOf(args, scene, current, size));
     }
     for ( const key of ["elevation", "rotation"] ) if ( args[key] != null ) changes[key] = Number(args[key]);
     if ( args.hidden != null ) changes.hidden = Boolean(args.hidden);
@@ -1180,7 +1281,8 @@ op("createToken", "Place a token for an actor on a scene.",
     const holder = await sceneArg(scene);
     if ( !holder ) throw new Error("No scene is open and no scene id was given.");
     const owner = await resolveDocument(refArgs("Actor", actor));
-    const overrides = {...positionOf({x, y, units}, holder, null), actorId: owner.id};
+    const size = {w: owner.prototypeToken?.width ?? 1, h: owner.prototypeToken?.height ?? 1};   // in cells, to centre the token on its cell
+    const overrides = {...positionOf({x, y, units}, holder, null, size), actorId: owner.id};
     if ( name != null ) overrides.name = String(name);
     if ( hidden != null ) overrides.hidden = Boolean(hidden);
     if ( elevation != null ) overrides.elevation = Number(elevation);
@@ -1209,6 +1311,7 @@ op("draw", "Draw a rectangle, ellipse, polygon, line or text label on a scene. S
     const x = Number(args.x ?? 0);
     const y = Number(args.y ?? 0);
     const origin = px(x, y);
+    let firstPoint = null;                        // set by polygon and line
     const stroke = args.stroke ?? args.color ?? game.user.color;
     const drawing = {
       x: origin.x, y: origin.y,
@@ -1225,35 +1328,35 @@ op("draw", "Draw a rectangle, ellipse, polygon, line or text label on a scene. S
     const h = Number(args.h ?? args.height ?? 1);
 
     if ( shape === "rect" || shape === "rectangle" || shape === "box" ) {
-      drawing.shape = {type: CONST.DRAWING_TYPES.RECTANGLE, width: px(x + w, y).x - origin.x, height: px(x, y + h).y - origin.y};
+      drawing.shape = {type: SHAPES.RECTANGLE, width: px(x + w, y).x - origin.x, height: px(x, y + h).y - origin.y};
       fill(args.fillAlpha ?? 0.25);
     }
     else if ( shape === "ellipse" || shape === "circle" || shape === "oval" ) {
-      drawing.shape = {type: CONST.DRAWING_TYPES.ELLIPSE, width: px(x + w, y).x - origin.x, height: px(x, y + h).y - origin.y};
+      drawing.shape = {type: SHAPES.ELLIPSE, width: px(x + w, y).x - origin.x, height: px(x, y + h).y - origin.y};
       fill(args.fillAlpha ?? 0.25);
     }
     else if ( shape === "polygon" || shape === "line" || shape === "polyline" ) {
       // Foundry draws an unfilled polygon as an open line and a filled one as a closed shape.
       const closed = shape === "polygon";
       const points = (Array.isArray(args.points) && args.points.length >= 2 ? args.points : [[x, y], [x + w, y + h]]).map(([gx, gy]) => px(gx, gy));
+      firstPoint = points[0];
       const xs = points.map(p => p.x);
       const ys = points.map(p => p.y);
       const left = Math.min(...xs);
       const top = Math.min(...ys);
-      const width = Math.max(...xs) - left;
-      const height = Math.max(...ys) - top;
       drawing.x = left;
       drawing.y = top;
+      // Points are pixels measured from the drawing's own top-left corner.
       drawing.shape = {
-        type: CONST.DRAWING_TYPES.POLYGON,
-        width, height,
-        points: points.flatMap(p => [(p.x - left) / (width || 1), (p.y - top) / (height || 1)])
+        type: SHAPES.POLYGON,
+        width: Math.max(...xs) - left, height: Math.max(...ys) - top,
+        points: points.flatMap(p => [p.x - left, p.y - top])
       };
       fill(args.fillAlpha ?? (closed ? 0.25 : 0));
     }
     else if ( shape === "text" || shape === "label" ) {
       if ( args.text == null ) throw new Error("text is required.");
-      drawing.shape = {type: CONST.DRAWING_TYPES.RECTANGLE, width: px(x + w, y).x - origin.x, height: px(x, y + h).y - origin.y};
+      drawing.shape = {type: SHAPES.RECTANGLE, width: px(x + w, y).x - origin.x, height: px(x, y + h).y - origin.y};
       drawing.text = String(args.text);
       drawing.textColor = args.color ?? "#FFFFFF";
       drawing.fontSize = Number(args.fontSize ?? 48);
@@ -1264,7 +1367,10 @@ op("draw", "Draw a rectangle, ellipse, polygon, line or text label on a scene. S
 
     const [created] = await scene.createEmbeddedDocuments("Drawing", [drawing], {});
     if ( !created ) throw new Error("Foundry rejected the drawing (it needs a visible line, fill or text).");
-    return {id: created.id, uuid: created.uuid, shape: created.shape.type, x, y};
+    // report the cell the drawing starts in: the given corner, or the first point of a polygon or line
+    const half = isHex(scene) ? (scene.grid.size || 100) / 2 : 0;     // a hex cell is identified by its centre
+    const start = firstPoint ? toGrid(firstPoint.x + half, firstPoint.y + half, scene) : {x, y};
+    return {id: created.id, uuid: created.uuid, shape: created.shape.type, x: start.x, y: start.y};
   });
 
 op("createTile", "Place an image tile on a scene. Sizes are in grid cells.",
@@ -1274,16 +1380,18 @@ op("createTile", "Place an image tile on a scene. Sizes are in grid cells.",
     if ( !source ) throw new Error("src is required.");
     const holder = await sceneArg(scene);
     if ( !holder ) throw new Error("No scene is open and no scene id was given.");
-    const pos = positionOf({x, y, units}, holder, null);
+    const pos = positionOf({x, y, units}, holder, null, {w: Number(w ?? 1), h: Number(h ?? 1)});
+    const cell = (units ?? defaultUnits(holder)) === "pixels" ? 1 : (holder.grid.size || 100);   // w and h count cells
     const data = {
       x: Math.round(pos.x), y: Math.round(pos.y),
-      width: Number(w ?? 1), height: Number(h ?? 1),
+      width: Math.round(Number(w ?? 1) * cell), height: Math.round(Number(h ?? 1) * cell),
       texture: {src: String(source)},
-      occlusion: {mode: CONST.OCCLUSION_MODES.NONE, alpha: 0}
+      // Nothing on this tile blocks sight: v11 picks one occlusion mode, later cores a set of them.
+      occlusion: MODERN ? {modes: [], alpha: 0} : {mode: CONST.OCCLUSION_MODES.NONE, alpha: 0}
     };
     if ( elevation != null ) data.elevation = Number(elevation);
     if ( hidden != null ) data.hidden = Boolean(hidden);
-    if ( overhead != null ) data.overhead = Boolean(overhead);
+    if ( overhead != null && !MODERN ) data.overhead = Boolean(overhead);     // later cores have no overhead flag: a roof is a tile above scene level
     if ( alpha != null ) data.alpha = Number(alpha);
     const [tile] = await holder.createEmbeddedDocuments("Tile", [data], {});
     return {id: tile.id, uuid: tile.uuid, x: tile.x, y: tile.y, w: tile.width, h: tile.height};
@@ -1316,7 +1424,7 @@ op("createNote", "Pin a journal entry page to a spot on a scene. Creates a new j
       entry = await getDocumentClass("JournalEntry").create({name}, {});
       await entry.createEmbeddedDocuments("JournalEntryPage", [{name, text: {content, format: CONST.JOURNAL_ENTRY_PAGE_FORMATS.MARKDOWN}}], {});
     }
-    const pos = positionOf({x, y, units}, holder, null);
+    const pos = positionOf({x, y, units}, holder, null, {w: 0, h: 0});     // the note's pin: the centre of the cell
     const data = {x: Math.round(pos.x), y: Math.round(pos.y), entryId: entry.id, text: label ?? text ?? entry.name};
     if ( pageId ) data.pageId = pageId;
     if ( icon ) {
@@ -1335,7 +1443,13 @@ async function combatScene(combat) {
 /** Make a combat the active one and the one the GM's tracker shows, as the tracker's own buttons do. */
 async function showCombat(combat) {
   await combat.activate({render: false});            // activates this one and deactivates the others
-  ui.combat?.initialize({combat});                   // show it in the tracker
+  const tracker = ui.combat;
+  if ( !tracker ) return;
+  if ( MODERN ) {                                    // v13 retired initialize(): the tracker shows its "viewed" combat
+    tracker.viewed = combat;
+    if ( tracker.rendered ) tracker.render();
+  }
+  else tracker.initialize({combat});                 // show it in the tracker
 }
 
 function findCombatant(combat, args = {}) {
@@ -1363,7 +1477,7 @@ function findCombatant(combat, args = {}) {
 }
 
 op("combat", "Manage the combat tracker. 'end' stops the encounter and keeps the combat; 'delete' removes it.",
-  {op: "create, add, start, end, next, prev, nextround, prevround, initiative, set, remove, activate or delete", combat: "optional combat id or name (default: the combat the GM's tracker shows)", scene: "optional scene for create/add", token: "for add/set/remove/initiative: token id or name", actor: "for add: actor id or name", initiative: "for initiative: roll, or set this value when a token is named; for set: the value", formula: "initiative formula to roll", hidden: "optional", defeated: "for set", name: "optional combatant name"},
+  {op: "create, add, start, end, next, prev, nextround, prevround, initiative, set, remove, activate or delete", combat: "optional combat id or name (default: the combat the GM's tracker shows)", scene: "optional scene for create/add", token: "for add/set/remove/initiative: token id or name", actor: "for add: actor id or name", initiative: "for initiative: roll, or set this value when a token is named; for set: the value", formula: "initiative formula to roll (systems may use their own; dnd5e does)", hidden: "optional", defeated: "for set", name: "optional combatant name"},
   async args => {
     const action = String(args.op ?? args.action ?? "").toLowerCase();
     let combat = args.combat ? await resolveDocument(refArgs("Combat", args.combat)) : (game.combat ?? game.combats.find(c => c.active) ?? null);
@@ -1391,6 +1505,7 @@ op("combat", "Manage the combat tracker. 'end' stops the encounter and keeps the
           const token = findToken(scene, args.token);
           data.tokenId = token.id;
           data.actorId = token.actorId || undefined;
+          data.sceneId = scene.id;                   // later cores record the token's scene on the combatant
         }
         else if ( args.actor ) {
           const actor = await resolveDocument(refArgs("Actor", args.actor));
@@ -1417,8 +1532,8 @@ op("combat", "Manage the combat tracker. 'end' stops the encounter and keeps the
         }
         const ids = named ? [findCombatant(target, args).id] : target.combatants.filter(c => c.initiative == null).map(c => c.id);
         if ( !ids.length ) throw new Error("Every combatant already has an initiative. Name a token to reroll.");
-        // v11 signature: rollInitiative(ids, {formula, updateTurn, messageOptions}). Always pass the
-        // options object: a bare null makes Foundry fail while reading it.
+        // v11 signature: rollInitiative(ids, {formula, updateTurn, messageOptions}); later cores add messageMode.
+        // Always pass the options object: a bare null makes Foundry fail while reading it.
         await target.rollInitiative(ids, {
           formula: args.formula || null,
           updateTurn: args.updateTurn !== false,
@@ -1491,10 +1606,9 @@ op("nav", "Pan or zoom the GM's view of the open scene. x/y name the grid cell t
     const scene = canvas.scene;
     const target = {};
     if ( args.x != null || args.y != null ) {
-      const centre = positionOf(args, scene, null);
-      const half = (args.units ?? defaultUnits(scene)) === "grid" ? (scene.grid.size || 100) / 2 : 0;
-      target.x = centre.x + half;
-      target.y = centre.y + half;
+      const centre = positionOf(args, scene, null, {w: 0, h: 0});   // x/y name a cell: centre the view on the cell's centre
+      target.x = centre.x;
+      target.y = centre.y;
     }
     if ( args.zoom != null ) target.scale = Number(args.zoom);
     // A tab that is not being drawn (hidden, or its window covered) never finishes the animation,
@@ -1510,7 +1624,7 @@ op("pause", "Pause or unpause the game for everyone.", {paused: "true or false; 
   async ({paused} = {}) => {
     const current = !!(game.paused ?? game.data?.paused);
     const next = typeof paused === "boolean" ? paused : !current;
-    if ( next !== current ) await game.togglePause(next, true);
+    if ( next !== current ) await game.togglePause(next, MODERN ? {broadcast: true} : true);   // v13 took the flag into an options object
     return {paused: next};
   });
 
@@ -1591,14 +1705,15 @@ op("screenshot", "Capture what the GM currently sees on the canvas.", {width: "l
 
 /* ------------------------------------------------------------------------- *
  * World events — a rolling record of what changed, for the agent to read.
- * v11 only fires the type-specific hooks (createToken, updateActor, ...), not
- * the generic createDocument family, so every document type is listed here.
+ * Foundry fires only the type-specific hooks (createToken, updateActor, ...),
+ * not the generic createDocument family — on 11 and on 14 alike — so every
+ * document type is listed here.
  * ------------------------------------------------------------------------- */
 
 const EVENT_DOCUMENTS = [
   // embedded in a scene, actor, journal, table, playlist or combat
   "Token", "Item", "ActiveEffect", "JournalEntryPage", "Combatant", "Wall", "AmbientLight", "AmbientSound",
-  "Note", "Drawing", "Tile", "MeasuredTemplate", "TableResult", "PlaylistSound", "Card",
+  "Note", "Drawing", "Tile", "MeasuredTemplate", "TableResult", "PlaylistSound", "Card", "Region",
   // world-level
   "Actor", "JournalEntry", "Macro", "RollTable", "Playlist", "Cards", "Combat", "User", "Folder", "ChatMessage", "Scene"
 ];
@@ -1644,7 +1759,7 @@ function record(event) {
 function decorate(event, doc) {
   switch ( doc.documentName ) {
     case "Token":
-      Object.assign(event, toGrid(doc.x, doc.y, doc.parent));
+      Object.assign(event, toGrid(doc.x, doc.y, doc.parent, {w: doc.width ?? 0, h: doc.height ?? 0}));
       event.scene = doc.parent?.name;
       break;
     case "ChatMessage":
@@ -1673,7 +1788,7 @@ function recordDoc(event, doc, change, userId) {
   const kind = doc.documentName.toLowerCase();
   if ( kind === "token" ) {
     if ( event === "delete" ) state.targets.delete(doc.id);
-    else rememberTokenTarget(doc, event === "create" ? {x: doc.x, y: doc.y} : change);
+    else rememberTokenTarget(doc, event === "create" ? {x: doc.x, y: doc.y, elevation: doc.elevation} : change);
   }
   const key = `${event}:${doc.uuid}`;
   const now = performance.now();

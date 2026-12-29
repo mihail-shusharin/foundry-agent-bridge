@@ -75,8 +75,8 @@ python tools/fvtt.py tools --markdown    # the table below
 | `foundry_pause` | Pause or unpause the game for everyone. | `paused` |
 | `foundry_notify` | Show a message to the GM in the Foundry interface. | `message`, `type` |
 | `foundry_run_macro` | Run a world macro by id, name or uuid. | `id`, `name`, `uuid`, `args` |
-| `foundry_call_method` | Call a method on a document or game object, e.g. system-specific rolls such as target {collection: 'actors', name: 'Gandalf'}, method rollSkill, args ['per']. | `target`, `method`, `args` |
-| `foundry_eval` | Run JavaScript inside the GM client: full access to the Foundry v11 API including the game system. game, canvas, ui, Hooks, foundry, CONST and arg are in scope and await works. Use for anything the other tools do not cover. | `code`, `arg` |
+| `foundry_call_method` | Call a method on a document or game object, e.g. system-specific rolls such as target {collection: 'actors', name: 'Gandalf'}, method rollSkill. The arguments depend on the system's version; anything that opens a dialog waits for a click nobody gives. | `target`, `method`, `args` |
+| `foundry_eval` | Run JavaScript inside the GM client: full access to the Foundry API of the running core (11 or 14) including the game system. game, canvas, ui, Hooks, foundry, CONST and arg are in scope and await works. Use for anything the other tools do not cover. | `code`, `arg` |
 | `foundry_screenshot` | Capture what the GM currently sees on the canvas as an image. | `width`, `format`, `quality` |
 | `foundry_wait_event` | Block until the next matching world event and return it, to react to the game in real time. Returns [] when nothing matching happens within timeout seconds (default 25); call again to keep waiting. for: comma separated chat, roll, token, actor, item, journal, combat, scene, user, game, any or a document kind. | `for`, `since`, `timeout` |
 

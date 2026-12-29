@@ -21,7 +21,8 @@ leaves the machine; only a GM page can be driven.
 python <module folder>/tools/fvtt.py status
 ```
 
-- **Exit 0**: connected. `scene` is the scene open on the GM's canvas (`null` = none open).
+- **Exit 0**: connected. `scene` is the scene open on the GM's canvas (`null` = none open) and `core` is
+  the Foundry version the world runs on.
 - **Exit 2**: no GM client answered. Check with `doctor`, then tell the user what it says. The usual
   causes: no world is open, they are not signed in as Gamemaster, or the module is not ticked for
   that world (Game Settings → Manage Modules → Foundry Agent Bridge → Save → Yes). You cannot fix
@@ -63,16 +64,17 @@ The full list is in `docs/MCP.md`, or `python <module folder>/tools/fvtt.py tool
 - **It is live.** Everything is visible to everyone at the table the moment you do it. Read freely.
   Before changing things nobody asked for — moving a player's token, deleting anything, pausing the
   game, ending a combat, whispering as someone else — make sure the user asked for it.
-- **Grid positions are `x` = column, `y` = row, 0-based.** On a hex grid the scene must be the open
-  one on the GM's canvas, or pass `units: "pixels"`.
+- **Grid positions are `x` = column, `y` = row, 0-based.** On Foundry 11 a hex scene must be the open
+  one on the GM's canvas, or pass `units: "pixels"`; on Foundry 14 any scene works.
 - Names are accepted where an id is expected (exact, then case-insensitive, then a unique substring).
   A name that matches several documents is an error: use the id from `find`.
-- Token positions are the **destination**. `moveToken` returns the final cell.
-- System rules (dnd5e skill checks, midi-qol, …) are not wrapped. Use `call` on an actor
-  (`{"target": {"collection": "actors", "name": "..."}, "method": "rollSkill", "args": ["per"]}`) or `eval`.
+- Token positions and elevation are the **destination**. `moveToken` returns the final cell.
+- System rules (dnd5e skill checks, midi-qol, …) are not wrapped, and their signatures change with the
+  system's version. dnd5e 3: `call` on an actor with method `rollSkill` and args `["per", {…}]`; dnd5e 4
+  and later: args `[{"skill": "per"}, {"configure": false}]`. Or use `eval`.
 - Never call anything in `eval` that opens a dialog (`combat.endCombat()`, scene configuration,
-  `Dialog.prompt`): it waits for a click that never comes and the call times out. Use the module's
-  operations instead (`combat --op end`).
+  `Dialog.prompt`, a dnd5e roll without `{configure: false}`): it waits for a click that never comes and
+  the call times out. Use the module's operations instead (`combat --op end`).
 - Results are trimmed: long strings at 20 000 characters, results over 512 KB become a preview.
   Ask for what you need with `fields` / `omit` on `get`, `limit` on `find`.
 - Deleting the scene that is open on the GM's canvas leaves no scene open: `status.scene` is `null`.

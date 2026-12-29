@@ -43,6 +43,11 @@ print(f"connected (own bridge: {owns})\n")
 try:
     status = call("status", "status", check=lambda d: d["world"]["id"] == "bridge-test" and d["user"]["role"] == "gamemaster", show=200)
 
+    # dnd5e 4 and later roll with (config, dialog, message) and open their roll dialog unless told not to; 3.x took fastForward.
+    dnd_major = int(str(status["world"].get("systemVersion") or "0").split(".")[0] or 0)
+    skill_roll = ([{"skill": "per"}, {"configure": False}, {"chatMessage": True, "rollMode": "gmroll"}] if dnd_major >= 4
+                  else ["per", {"chatMessage": True, "rollMode": "gmroll", "fastForward": True}])
+
     help_data = call("help lists operations", "help", check=lambda d: len(d) >= 25, show=0)
     print("   operations:", ", ".join(o["op"] for o in help_data), "\n")
 
@@ -136,7 +141,7 @@ try:
     call("draw polygon", "draw", {"shape": "polygon", "points": [[15, 10], [18, 11], [17, 14], [14, 13]], "stroke": "#ffff00"}, check=lambda d: d["shape"] == "p")
     call("draw line", "draw", {"shape": "line", "points": [[2, 12], [8, 12]], "stroke": "#ff00ff", "strokeWidth": 6}, check=lambda d: d["shape"] == "p")
     call("draw text label", "draw", {"shape": "text", "x": 12, "y": 5, "text": "Goblin ambush!", "color": "#ffcc00", "fontSize": 48}, check=lambda d: d["shape"] == "r")
-    call("createTile", "createTile", {"src": "icons/svg/target.svg", "x": 10, "y": 8}, check=lambda d: d["w"] == 1)
+    call("createTile", "createTile", {"src": "icons/svg/target.svg", "x": 10, "y": 8}, check=lambda d: d["w"] == 100 and d["h"] == 100)   # one cell of the 100 px grid
     call("createNote", "createNote", {"x": 17, "y": 2, "text": "A loose flagstone hides a tunnel to the cellar."}, check=lambda d: d["x"] == 1700 and d["y"] == 200)
     call("create ambient light", "create", {"collection": "lights", "parent": {"collection": "scenes", "name": "Tavern"}, "data": {"x": 1000, "y": 800, "config": {"dim": 30, "bright": 15, "color": "#ffaa55", "alpha": 0.8}}},
          check=lambda d: len(d) == 1)
@@ -163,8 +168,8 @@ try:
     call("runMacro returns the macro's value", "runMacro", {"name": "Zanna (Gnome Wizard) Armour Class"}, check=lambda d: isinstance(d, (int, float)) and d >= 10)
 
     # ---- system-specific call ----------------------------------------------------------------
-    call("call dnd5e rollSkill", "call", {"target": {"collection": "actors", "name": "Zanna (Gnome Wizard)"}, "method": "rollSkill", "args": ["per", {"chatMessage": True, "rollMode": "gmroll", "fastForward": True}]},
-         check=lambda d: isinstance(d, dict) and "total" in d, show=300)
+    call("call dnd5e rollSkill", "call", {"target": {"collection": "actors", "name": "Zanna (Gnome Wizard)"}, "method": "rollSkill", "args": skill_roll},
+         check=lambda d: (isinstance(d, dict) and "total" in d) or (isinstance(d, list) and d and "total" in d[0]), show=300)   # 3.x returns a roll, 5.x a list of rolls
     call("call actor.applyDamage", "call", {"target": {"collection": "actors", "name": "Goblin"}, "method": "applyDamage", "args": [3]}, check=lambda d: True, show=120)
     call("hp after damage", "getScene", check=lambda d: [t for t in d["tokens"] if t["name"] == "Goblin"][0]["hp"]["value"] == 4, show=0)
 

@@ -945,8 +945,8 @@ def tool_specs():
         ("foundry_pause", "pause", "Pause or unpause the game for everyone.", {"paused": b}),
         ("foundry_notify", "notify", "Show a message to the GM in the Foundry interface.", {"message": s, "type": s}),
         ("foundry_run_macro", "runMacro", "Run a world macro by id, name or uuid.", {"id": s, "name": s, "uuid": s, "args": {}}),
-        ("foundry_call_method", "call", "Call a method on a document or game object, e.g. system-specific rolls such as target {collection: 'actors', name: 'Gandalf'}, method rollSkill, args ['per'].", {"target": o, "method": s, "args": a}),
-        ("foundry_eval", "eval", "Run JavaScript inside the GM client: full access to the Foundry v11 API including the game system. game, canvas, ui, Hooks, foundry, CONST and arg are in scope and await works. Use for anything the other tools do not cover.", {"code": s, "arg": {}}),
+        ("foundry_call_method", "call", "Call a method on a document or game object, e.g. system-specific rolls such as target {collection: 'actors', name: 'Gandalf'}, method rollSkill. The arguments depend on the system's version; anything that opens a dialog waits for a click nobody gives.", {"target": o, "method": s, "args": a}),
+        ("foundry_eval", "eval", "Run JavaScript inside the GM client: full access to the Foundry API of the running core (11 or 14) including the game system. game, canvas, ui, Hooks, foundry, CONST and arg are in scope and await works. Use for anything the other tools do not cover.", {"code": s, "arg": {}}),
         ("foundry_screenshot", "screenshot", "Capture what the GM currently sees on the canvas as an image.", {"width": n, "format": s, "quality": n}),
         ("foundry_wait_event", None, "Block until the next matching world event and return it, to react to the game in real time. Returns [] when nothing matching happens within timeout seconds (default 25); call again to keep waiting. for: comma separated chat, roll, token, actor, item, journal, combat, scene, user, game, any or a document kind.", {"for": s, "since": n, "timeout": n}),
     ]

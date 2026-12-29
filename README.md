@@ -7,16 +7,17 @@ change a **live world in real time**, through the Gamemaster's own client.
 - Only a Gamemaster client can be driven, and only by a program running on the same machine.
 - Works while the Foundry window is in the background or covered.
 - Plain JavaScript on the Foundry side, plain Python 3 (standard library only) on the agent side.
+- One module for Foundry VTT 11 and 14: the same folder serves both installations.
 
-Verified with Foundry VTT **11.315** and **dnd5e 3.1.1**. Other systems and versions are untested.
-Licensed under the [MIT License](LICENSE).
+Verified with Foundry VTT **11.315** (dnd5e 3.1.1) and **14.366** (dnd5e 5.3.3). Foundry 12 and 13 should work
+but were not tested, and neither were other systems. Licensed under the [MIT License](LICENSE).
 
 ---
 
 ## Install
 
-**Requirements:** Foundry VTT 11, and Python 3.8+ (tested with 3.12) on the same computer as the
-Gamemaster's browser. No packages to install, no Node.
+**Requirements:** Foundry VTT 11 or 14 (the manifest admits 11 through 14), and Python 3.8+ (tested with
+3.12) on the same computer as the Gamemaster's browser. No packages to install, no Node.
 
 **From inside Foundry** — Game Settings → Manage Modules → **Install Module** → paste this into
 *Manifest URL* at the bottom → **Install**:
@@ -85,6 +86,8 @@ Run from the Foundry user data folder, or pass `--dir <path to this module folde
 - `create` makes the new combat the active one, like the tracker's own button.
 - `end` stops the encounter and **keeps** the combat and its log. `delete` removes it.
   (Foundry's own "End Combat" button asks for a confirmation and then deletes; an agent cannot click.)
+- dnd5e replaces a `--formula` given to `initiative` with each actor's own initiative roll. A system
+  without its own roll uses the formula.
 
 Examples:
 
@@ -137,8 +140,8 @@ All it takes is one entry in the client's configuration. This is the common `mcp
 
 ## How it works
 
-Foundry v11 has no server-side modules: a module's code runs only in the browser of the GM. A browser
-cannot listen for connections, so the direction is reversed:
+The module's code runs only in the browser of the GM — on Foundry 11, which has no server-side modules,
+and on 14 just the same by design. A browser cannot listen for connections, so the direction is reversed:
 
 1. `fvtt.py` starts a tiny HTTP bridge on `127.0.0.1` (random port) and writes a **beacon** file into
    this module folder: `bridge/beacon.json` with a one-time nonce, the port and a timestamp.
@@ -181,11 +184,12 @@ time for the module; the page itself waits on events instead of timers.
 ### Conventions
 
 - **Grid positions are `x` = column, `y` = row, both 0-based.** `units: "pixels"` switches to scene
-  pixels. On a hex grid the conversion needs the scene to be open on the GM's canvas.
+  pixels. On a hex grid, Foundry 14 converts for any scene and centres tokens on their hex; Foundry 11 needs
+  the scene to be open on the GM's canvas.
 - Documents can be addressed by id, by name (exact, then case-insensitive, then a unique substring)
   or by uuid. A name given where an id is expected is understood.
-- Token positions are reported as their **destination**. Foundry animates the token there, and
-  `moveToken` already reports the final cell.
+- Token positions and elevation are reported as their **destination**. Foundry animates the token there,
+  and `moveToken` already reports the final cell.
 - `nav` reports the view it was asked for, with `settled: true` once the camera has arrived. While the
   window is not being drawn the move waits in the background and `settled` is `false`.
 - Large results are summarised: strings are cut at 20 000 characters, a result over 512 KB is
@@ -220,9 +224,10 @@ time for the module; the page itself waits on events instead of timers.
   a port and a timestamp.
 - **`eval` is full access.** It runs code in the GM client, which can do anything a GM can. Turn
   **Allow code execution** off to remove it.
-- **A git checkout under `Data/` is readable by players.** Foundry serves every plain file inside a
-  module folder, including those in its `.git` directory, to anyone who can reach the server. This
-  repository is public, so that gives nothing away — but never keep private files in that checkout.
+- **A git checkout under `Data/` is readable by players.** Foundry 11 serves every plain file inside a
+  module folder, including those in its `.git` directory, to anyone who can reach the server. Foundry 14
+  hides dot-folders, but keep to the rule anyway: this repository is public, so that gives nothing away —
+  never keep private files in that checkout.
 
 ## Limits and things to know
 
@@ -236,7 +241,8 @@ time for the module; the page itself waits on events instead of timers.
   time; negligible load on localhost).
 - System rules (dnd5e's dice, midi-qol, …) are not wrapped. Reach them through `call` or `eval`.
 - Anything that opens a dialog in Foundry (`endCombat`, scene configuration, …) waits for a click
-  the agent cannot give. The module avoids those; in `eval`, avoid them too.
+  the agent cannot give. The module avoids those; in `eval`, avoid them too. dnd5e 4 and later open
+  their roll dialog from `rollSkill` and friends unless the second argument is `{configure: false}`.
 
 ## Troubleshooting
 
@@ -247,12 +253,16 @@ time for the module; the page itself waits on events instead of timers.
 | exit 2, "No Gamemaster client answered" | No world is open, you are not signed in as GM, or the module is not ticked for this world |
 | Worked before, then stopped | The world was reloaded or Foundry restarted with the module unticked |
 | `Canvas is not ready` | No scene is open on the GM's canvas — `call activateScene -d name=<scene>` |
-| Hex positions look wrong | Open that scene on the GM's canvas, or pass `units: "pixels"` |
+| Hex positions look wrong (Foundry 11) | Open that scene on the GM's canvas, or pass `units: "pixels"` |
 
 ## For maintainers
 
 - `tests/` holds regression suites and a harness that runs a throw-away copy of Foundry; see
   [tests/README.md](tests/README.md). They delete data, so never point them at a real world.
+- Run the suites on Foundry 11 **and** 14 before a release. The two differ in their grid, chat and helper
+  APIs; `module.js` picks per feature at runtime (see its "Core compatibility" section), so a change that
+  works on one core can break the other.
+- `python tools/fvtt.py tools --markdown` prints the tool table; keep the one in `docs/MCP.md` in step.
 - A release: raise `version` and the two `releases/download/v…` URLs in `module.json`, run
   `python tools/package.py`, tag the commit `v<version>` and attach both files from `dist/` to the
   GitHub release. `releases/latest/download/module.json` then always points at the newest one.
